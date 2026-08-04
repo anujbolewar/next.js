@@ -139,9 +139,6 @@ export function loadEnvConfig(
   if (combinedEnv && !forceReload) {
     return { combinedEnv, parsedEnv, loadedEnvFiles: cachedLoadedEnvFiles }
   }
-  replaceProcessEnv(initialEnv)
-  previousLoadedEnvFiles = cachedLoadedEnvFiles
-  cachedLoadedEnvFiles = []
 
   const isTest = process.env.NODE_ENV === 'test'
   const mode = isTest ? 'test' : dev ? 'development' : 'production'
@@ -155,6 +152,7 @@ export function loadEnvConfig(
     '.env',
   ].filter(Boolean) as string[]
 
+  const newLoadedEnvFiles: LoadedEnvFiles = []
   for (const envFile of dotenvFiles) {
     // only load .env if the user provided has an env config file
     const dotEnvPath = path.join(dir, envFile)
@@ -168,7 +166,27 @@ export function loadEnvConfig(
       }
 
       const contents = fs.readFileSync(dotEnvPath, 'utf8')
-      cachedLoadedEnvFiles.push({
+
+      // A FIFO-mounted `.env` file (used by secret managers) can only be
+      // consumed once, so a forced reload reads the drained pipe back as
+      // empty. Reuse the previously loaded contents for that file instead of
+      // wiping the environment.
+      if (
+        forceReload &&
+        stats.isFIFO() &&
+        contents.trim() === '' &&
+        cachedLoadedEnvFiles.length > 0
+      ) {
+        const previous = cachedLoadedEnvFiles.find(
+          (prev) => prev.path === envFile
+        )
+        if (previous) {
+          newLoadedEnvFiles.push(previous)
+          continue
+        }
+      }
+
+      newLoadedEnvFiles.push({
         path: envFile,
         contents,
         env: {}, // This will be populated in processEnv
@@ -179,6 +197,10 @@ export function loadEnvConfig(
       }
     }
   }
+
+  replaceProcessEnv(initialEnv)
+  previousLoadedEnvFiles = cachedLoadedEnvFiles
+  cachedLoadedEnvFiles = newLoadedEnvFiles
   ;[combinedEnv, parsedEnv] = processEnv(
     cachedLoadedEnvFiles,
     dir,
